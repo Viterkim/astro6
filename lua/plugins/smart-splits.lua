@@ -1,8 +1,10 @@
 ---@type LazySpec
 return {
-  "mrjones2014/smart-splits.nvim",
+  "smart-splits-nvim/smart-splits.nvim",
   opts = {
-    -- Override smart-splits default: do not log routine startup detection.
-    log_level = "warn",
+    -- Override smart-splits default: keep routine info messages out of echo output.
+    log = {
+      level = "warn",
+    },
   },
 }
