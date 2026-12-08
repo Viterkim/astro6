@@ -46,40 +46,10 @@ return {
     local navigation = require "codediff.ui.view.navigation"
     local refresh = require "codediff.ui.refresh"
     local view_render = require "codediff.ui.view.render"
+    local inline_render = require "codediff.ui.view.inline_view.render"
     local codediff_config = require "codediff.config"
     local pending = {}
-
-    -- Panel options must stay local or new editor windows inherit the
-    -- explorer's missing numbers and signs. Upstream issue #579.
-    local Split = require "codediff.ui.lib.split"
-    function Split:_apply_win_options()
-      if not self.winid or not vim.api.nvim_win_is_valid(self.winid) then return end
-      for name, value in pairs(self._win_options) do
-        vim.api.nvim_set_option_value(name, value, { win = self.winid, scope = "local" })
-      end
-    end
-
-    -- The diff panes also change the inheritable list/cursorline defaults.
-    -- Keep their local appearance while handing normal windows their defaults.
-    local view = require "codediff.ui.view"
-    local create_view = view.create
-    view.create = function(...)
-      local defaults = {}
-      for _, name in ipairs { "list", "cursorline" } do
-        defaults[name] = vim.api.nvim_get_option_value(name, { win = 0, scope = "global" })
-      end
-
-      local result = create_view(...)
-      local win = result and (result.modified_win or result.original_win)
-      if win and vim.api.nvim_win_is_valid(win) then
-        for _, pane in ipairs(vim.api.nvim_tabpage_list_wins(vim.api.nvim_win_get_tabpage(win))) do
-          for name, value in pairs(defaults) do
-            vim.api.nvim_set_option_value(name, value, { win = pane, scope = "global" })
-          end
-        end
-      end
-      return result
-    end
+    local focus_after_select = {}
 
     -- CodeDiff adds leader mappings after WhichKey attached to the buffer.
     -- Rebuild its trigger after mapping changes, including tab restoration.
@@ -144,13 +114,66 @@ return {
 
     -- :edit on a revision's path can ask to discard changes when the editor
     -- already has that file open. Switch to its buffer and keep those edits.
+    local function is_normal_editor_win(win)
+      if not win or not vim.api.nvim_win_is_valid(win) then return false end
+      if vim.api.nvim_win_get_config(win).relative ~= "" or vim.wo[win].winfixbuf then return false end
+      local buf = vim.api.nvim_win_get_buf(win)
+      return vim.bo[buf].buftype == ""
+    end
+
+    local function pick_editor_win(tabpage, target_buf)
+      local current = vim.api.nvim_get_current_win()
+      if is_normal_editor_win(current) then return current end
+
+      local fallback_normal, fallback_dashboard
+      for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tabpage)) do
+        if
+          vim.api.nvim_win_is_valid(win)
+          and vim.api.nvim_win_get_config(win).relative == ""
+          and not vim.wo[win].winfixbuf
+        then
+          local buf = vim.api.nvim_win_get_buf(win)
+          if vim.bo[buf].buftype == "" then
+            if target_buf and buf == target_buf then return win end
+            fallback_normal = fallback_normal or win
+          elseif vim.bo[buf].filetype == "snacks_dashboard" then
+            fallback_dashboard = fallback_dashboard or win
+          end
+        end
+      end
+      return fallback_normal or fallback_dashboard
+    end
+
+    local function center_window(win, bufnr, line)
+      if not win or not vim.api.nvim_win_is_valid(win) then return end
+      vim.api.nvim_win_call(win, function() vim.cmd "normal! zvzz" end)
+      vim.schedule(function()
+        if
+          vim.api.nvim_win_is_valid(win)
+          and vim.api.nvim_get_current_win() == win
+          and vim.api.nvim_win_get_buf(win) == bufnr
+          and vim.api.nvim_win_get_cursor(win)[1] == line
+        then
+          vim.api.nvim_win_call(win, function() vim.cmd "normal! zvzz" end)
+        end
+      end)
+    end
+
     local panes = require "codediff.ui.view.actions.panes"
     local open_in_prev_tab = panes.open_in_prev_tab
     panes.open_in_prev_tab = function(ctx)
       local preview = vim.api.nvim_get_current_buf()
       local original, modified = lifecycle.get_paths(ctx.tabpage)
       local path = preview == ctx.modified_bufnr and modified or preview == ctx.original_bufnr and original
-      if not path or path.absolute == "" then return open_in_prev_tab(ctx) end
+      if not path or path.absolute == "" then
+        local result = open_in_prev_tab(ctx)
+        if vim.api.nvim_get_current_tabpage() ~= ctx.tabpage then
+          local win = vim.api.nvim_get_current_win()
+          local buf = vim.api.nvim_win_get_buf(win)
+          if vim.bo[buf].buftype == "" then center_window(win, buf, vim.api.nvim_win_get_cursor(win)[1]) end
+        end
+        return result
+      end
 
       local cursor = vim.api.nvim_win_get_cursor(0)
       local editor_tab
@@ -165,6 +188,14 @@ return {
       end
 
       local buf = vim.fn.bufadd(path.absolute)
+      local target_win = pick_editor_win(vim.api.nvim_get_current_tabpage(), buf)
+      if target_win then
+        vim.api.nvim_set_current_win(target_win)
+      else
+        vim.cmd "botright vsplit"
+        target_win = vim.api.nvim_get_current_win()
+      end
+
       if vim.api.nvim_get_current_buf() ~= buf then vim.cmd.buffer(buf) end
       if vim.api.nvim_get_current_buf() ~= buf then return end
 
@@ -174,7 +205,14 @@ return {
       end
       cursor[1] = math.min(cursor[1], vim.api.nvim_buf_line_count(buf))
       vim.api.nvim_win_set_cursor(0, cursor)
-      vim.cmd "normal! zz"
+      center_window(vim.api.nvim_get_current_win(), buf, cursor[1])
+
+      if
+        codediff_config.options.keymaps.view.close_on_open_in_prev_tab and vim.api.nvim_tabpage_is_valid(ctx.tabpage)
+      then
+        vim.api.nvim_set_current_tabpage(ctx.tabpage)
+        vim.cmd "tabclose"
+      end
     end
 
     -- A one-file panel selects the same file when cycling. Report that
@@ -219,7 +257,11 @@ return {
       moves.draining = true
       while #moves.queue > 0 do
         local next_direction = table.remove(moves.queue, 1)
-        if next_direction == "next" then next_hunk() else prev_hunk() end
+        if next_direction == "next" then
+          next_hunk()
+        else
+          prev_hunk()
+        end
         if (session.refresh and session.refresh.loading) or not session.stored_diff_result then break end
       end
       moves.draining = false
@@ -257,6 +299,36 @@ return {
       return result
     end
 
+    local compute_and_render_inline = inline_render.compute_and_render_inline
+    inline_render.compute_and_render_inline = function(
+      modified_buf,
+      original_buf,
+      original_lines,
+      modified_lines,
+      original_is_virtual,
+      modified_is_virtual,
+      modified_win,
+      auto_scroll_to_first_hunk
+    )
+      local lines_diff = compute_and_render_inline(
+        modified_buf,
+        original_buf,
+        original_lines,
+        modified_lines,
+        original_is_virtual,
+        modified_is_virtual,
+        modified_win,
+        auto_scroll_to_first_hunk
+      )
+      if modified_win and vim.api.nvim_win_is_valid(modified_win) then
+        enable_word_wrap(modified_win)
+        if auto_scroll_to_first_hunk and lines_diff and lines_diff.changes and #lines_diff.changes > 0 then
+          vim.api.nvim_win_call(modified_win, function() vim.cmd "normal! zz" end)
+        end
+      end
+      return lines_diff
+    end
+
     local function wrap_diff_windows(tabpage)
       if not tabpage or not vim.api.nvim_tabpage_is_valid(tabpage) then return end
       for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tabpage)) do
@@ -286,7 +358,6 @@ return {
       if explorer and not explorer.is_hidden and winid and vim.api.nvim_win_is_valid(winid) then
         local position = opts.explorer.position or "left"
         local size = position == "bottom" and vim.api.nvim_win_get_height(winid) or vim.api.nvim_win_get_width(winid)
-        split._size = size
         codediff_config.options.explorer[position == "bottom" and "height" or "width"] = size
       end
       local result = toggle_visibility(explorer)
@@ -337,6 +408,8 @@ return {
         -- TEMP MONKEY PATCH: CodeDiff has no configurable context-specific
         -- explorer keys. Keep the diff-pane actions, but give the explorer
         -- familiar navigation and symmetric focus/open behavior.
+        -- Also works around cached revision resolution (#605) letting
+        -- view.update save explorer.winid and steal focus back after select.
         local map_options = { noremap = true, silent = true, nowait = true }
         local map_meta = { suspendable = false, priority = 100 }
         local function map(lhs, rhs, desc)
@@ -351,13 +424,39 @@ return {
           )
         end
 
+        local function select_explorer_entry()
+          local node = explorer.tree and explorer.tree:get_node()
+          if not node then return end
+
+          if node.data and (node.data.type == "group" or node.data.type == "directory") then
+            if node:is_expanded() then
+              node:collapse()
+            else
+              node:expand()
+            end
+            explorer.tree:render()
+            return
+          end
+
+          if not node.data then return end
+          local panel = lifecycle.get_panel(tabpage)
+          local same = panel and panel_data.same_selection(panel.data.current_selection, node.data)
+          if codediff_config.options.explorer.focus_on_select then
+            focus_right_diff(tabpage)
+            if not same then focus_after_select[tabpage] = true end
+          end
+          explorer.on_file_select(node.data)
+          if same and codediff_config.options.explorer.focus_on_select then
+            local win = vim.api.nvim_get_current_win()
+            if vim.w[win].codediff_restore == 1 then vim.cmd "normal! zvzz" end
+          end
+        end
+
         map("n", function() vim.cmd "normal! k" end, "CodeDiff: previous explorer entry")
         map("e", function() vim.cmd "normal! j" end, "CodeDiff: next explorer entry")
         map("o", function() focus_right_diff(tabpage) end, "CodeDiff: focus right diff pane")
-        map("i", function()
-          local enter = vim.api.nvim_replace_termcodes("<CR>", true, false, true)
-          vim.api.nvim_feedkeys(enter, "m", false)
-        end, "CodeDiff: select/toggle entry")
+        map("i", select_explorer_entry, "CodeDiff: select/toggle entry")
+        map("<CR>", select_explorer_entry, "CodeDiff: select/toggle entry")
       end
       return explorer
     end
@@ -371,32 +470,6 @@ return {
 
     local group = vim.api.nvim_create_augroup("viter_codediff", { clear = true })
     local wrap_enter_autocmds = {}
-
-    -- Native scrollbind only follows the current window. A mouse wheel can
-    -- scroll another pane without focusing it. Upstream PR #570.
-    vim.api.nvim_create_autocmd("WinScrolled", {
-      group = group,
-      callback = function()
-        local session = lifecycle.get_session(vim.api.nvim_get_current_tabpage())
-        if not session then return end
-
-        local focused = vim.api.nvim_get_current_win()
-        for id, delta in pairs(vim.v.event) do
-          local win = tonumber(id)
-          local pane = win and (win == session.original_win or win == session.modified_win or win == session.result_win)
-          if
-            pane
-            and win ~= focused
-            and delta.topline ~= 0
-            and vim.api.nvim_win_is_valid(win)
-            and vim.wo[win].scrollbind
-          then
-            vim.api.nvim_win_call(win, function() vim.cmd [[execute "normal! \<Ignore>"]] end)
-          end
-        end
-      end,
-    })
-
     local function keep_diff_windows_wrapped(tabpage)
       if wrap_enter_autocmds[tabpage] then pcall(vim.api.nvim_del_autocmd, wrap_enter_autocmds[tabpage]) end
       wrap_enter_autocmds[tabpage] = vim.api.nvim_create_autocmd(
@@ -531,6 +604,10 @@ return {
         -- The first draw can precede the final diff-window setup, leaving
         -- Tree-sitter captures absent from the displayed right pane.
         if vim.api.nvim_get_current_tabpage() == tabpage then vim.cmd "redraw!" end
+        if focus_after_select[tabpage] then
+          focus_after_select[tabpage] = nil
+          if vim.api.nvim_get_current_tabpage() == tabpage then focus_right_diff(tabpage) end
+        end
         drain_hunk_moves(tabpage)
       end)
       return result
@@ -720,7 +797,10 @@ return {
       group = group,
       callback = function(args)
         local tabpage = vim.api.nvim_get_current_tabpage()
-        if args.event == "TabLeave" then hunk_moves[tabpage] = nil end
+        if args.event == "TabLeave" then
+          hunk_moves[tabpage] = nil
+          focus_after_select[tabpage] = nil
+        end
         local session = lifecycle.get_session(tabpage)
         if not pending[tabpage] and not (session and session.refresh and session.refresh.loading) then
           require("funcs").remember_codediff_position(tabpage, vim.api.nvim_get_current_win())
@@ -735,6 +815,7 @@ return {
         local tabpage = args.data and args.data.tabpage
         if tabpage then
           hunk_moves[tabpage] = nil
+          focus_after_select[tabpage] = nil
           if wrap_enter_autocmds[tabpage] then pcall(vim.api.nvim_del_autocmd, wrap_enter_autocmds[tabpage]) end
           wrap_enter_autocmds[tabpage] = nil
           for _, autocmd in ipairs(leaked_resize_autocmds[tabpage] or {}) do
