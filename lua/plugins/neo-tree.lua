@@ -1,15 +1,12 @@
 return {
   "nvim-neo-tree/neo-tree.nvim",
   opts = {
+    -- Neo-tree queues a second q! when the scrollbar closes, which can hit
+    -- the next tab. Let AstroCore close the remaining sidebars together.
+    close_if_last_window = false,
+
     -- Saving code shouldn't rescan the whole tree.
     enable_refresh_on_write = false,
-
-    event_handlers = {
-      {
-        event = "neo_tree_buffer_enter",
-        handler = function() require("neo-tree.sources.manager").refresh "filesystem" end,
-      },
-    },
 
     source_selector = {
       winbar = false,

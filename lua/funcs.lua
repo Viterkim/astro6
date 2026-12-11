@@ -22,22 +22,56 @@ function M.exit_visual()
   vim.api.nvim_feedkeys(esc, "nx", false)
 end
 
-function M.quit_window_or_nvim()
-  local sidebar_filetypes = {
-    ["neo-tree"] = true,
-    aerial = true,
-  }
-  local lifecycle = package.loaded["codediff.ui.lifecycle"]
-  local in_codediff = lifecycle and lifecycle.get_session(vim.api.nvim_get_current_tabpage()) ~= nil
-
-  if in_codediff or sidebar_filetypes[vim.bo.filetype] then
-    vim.cmd "qa"
-  else
-    vim.cmd "q"
-  end
+local function is_sidebar(win)
+  local buf = vim.api.nvim_win_get_buf(win)
+  local ft = vim.bo[buf].filetype
+  return ft == "aerial" or (ft == "neo-tree" and vim.b[buf].neo_tree_position ~= "current")
 end
 
-local function get_visual_bounds()
+local function has_editor(tabpage, except)
+  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tabpage)) do
+    if win ~= except and vim.api.nvim_win_get_config(win).relative == "" and not is_sidebar(win) then return true end
+  end
+  return false
+end
+
+function M.close_lone_sidebars()
+  local tabpage = vim.api.nvim_get_current_tabpage()
+  if not is_sidebar(0) or has_editor(tabpage) then return end
+
+  vim.schedule(function()
+    if vim.api.nvim_get_current_tabpage() ~= tabpage or has_editor(tabpage) then return end
+
+    if #vim.api.nvim_list_tabpages() > 1 then
+      vim.cmd "tabclose"
+    else
+      vim.cmd "qa"
+    end
+  end)
+end
+
+function M.quit_window_or_nvim()
+  local current = vim.api.nvim_get_current_win()
+  local lifecycle = package.loaded["codediff.ui.lifecycle"]
+  local function is_diff(tab) return lifecycle and lifecycle.get_session(tab) end
+
+  if is_sidebar(current) or is_diff(vim.api.nvim_get_current_tabpage()) then
+    vim.cmd "qa"
+    return
+  end
+
+  -- Opening a file with i leaves the comparison open in another tab.
+  for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
+    if not is_diff(tab) and has_editor(tab, current) then
+      vim.cmd "q"
+      return
+    end
+  end
+
+  vim.cmd "qa"
+end
+
+function M.get_visual_selection()
   local mode = vim.fn.mode()
   local start_pos, end_pos
 
@@ -50,28 +84,8 @@ local function get_visual_bounds()
     end_pos = vim.fn.getpos "'>"
   end
 
-  local srow, scol = start_pos[2], start_pos[3]
-  local erow, ecol = end_pos[2], end_pos[3]
-
-  if srow > erow or (srow == erow and scol > ecol) then
-    srow, erow = erow, srow
-    scol, ecol = ecol, scol
-  end
-
-  return mode, srow, scol, erow, ecol
-end
-
-function M.get_visual_selection()
-  local mode, srow, scol, erow, ecol = get_visual_bounds()
-  if srow == 0 or erow == 0 then return "" end
-
-  if mode == "V" then
-    local lines = vim.api.nvim_buf_get_lines(0, srow - 1, erow, false)
-    return table.concat(lines, "\n")
-  end
-
-  local lines = vim.api.nvim_buf_get_text(0, srow - 1, scol - 1, erow - 1, ecol, {})
-  return table.concat(lines, "\n")
+  if start_pos[2] == 0 or end_pos[2] == 0 then return "" end
+  return table.concat(vim.fn.getregion(start_pos, end_pos, { type = mode }), "\n")
 end
 
 function M.get_visual_one_line()
@@ -194,9 +208,9 @@ function M.centered_lsp_picker(source)
     find = false,
     show_delay = 0,
     finder = items and function() return items end or nil,
-    confirm = function(picker, item, action)
-      picker:norm(function()
-        require("snacks.picker.actions").jump(picker, item, action)
+    confirm = function(active, item, action)
+      active:norm(function()
+        require("snacks.picker.actions").jump(active, item, action)
         local win = vim.api.nvim_get_current_win()
         vim.schedule(function()
           if vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_config(win).relative == "" then

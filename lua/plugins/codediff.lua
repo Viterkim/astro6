@@ -34,9 +34,6 @@ return {
   config = function(_, opts)
     require("codediff").setup(opts)
 
-    -- TEMP MONKEY PATCH: CodeDiff does not persist a manually resized explorer
-    -- across hide/show, and an in-flight render can steal focus back after it
-    -- is shown. Remove this when the plugin owns both states publicly.
     local explorer_module = require "codediff.ui.explorer"
     local explorer_render = require "codediff.ui.explorer.render"
     local explorer_actions = require "codediff.ui.explorer.actions"
@@ -237,6 +234,29 @@ return {
     navigation.next_file = file_navigation(navigation.next_file)
     navigation.prev_file = file_navigation(navigation.prev_file)
 
+    -- zz hides the filler above line one. Without it, deleting the first
+    -- 20 lines puts line 1 next to line 21 and every scroll keeps that gap.
+    local function show_leading_filler(session)
+      if session.layout == "inline" or session.merge or session.single_side then return end
+      local first = vim.tbl_get(session, "stored_diff_result", "changes", 1)
+      if not first or (first.original.end_line ~= 1 and first.modified.end_line ~= 1) then return end
+
+      local original, modified = session.original_win, session.modified_win
+      local current = vim.api.nvim_get_current_win()
+      if (current ~= original and current ~= modified) or vim.fn.line "." ~= 1 then return end
+      if not vim.api.nvim_win_is_valid(original) or not vim.api.nvim_win_is_valid(modified) then return end
+
+      local function align(win, fill)
+        local topfill = math.min(fill, vim.api.nvim_win_get_height(win) - 1)
+        vim.wo[win].scrollbind = false
+        vim.api.nvim_win_call(win, function() vim.fn.winrestview { lnum = 1, topline = 1, topfill = topfill } end)
+        vim.wo[win].scrollbind = true
+      end
+
+      align(original, first.modified.end_line - 1)
+      align(modified, first.original.end_line - 1)
+    end
+
     -- A cross-file hunk jump changes the explorer selection before the new
     -- diff has finished loading. Another e/n in that gap can navigate using
     -- the previous file's hunks and leave the selection and view out of sync.
@@ -265,6 +285,7 @@ return {
           prev_hunk()
         end
         if (session.refresh and session.refresh.loading) or not session.stored_diff_result then break end
+        show_leading_filler(session)
       end
       moves.draining = false
       if #moves.queue == 0 then hunk_moves[tabpage] = nil end
@@ -282,9 +303,7 @@ return {
     navigation.next_hunk = function() move_hunk "next" end
     navigation.prev_hunk = function() move_hunk "prev" end
 
-    -- TEMP MONKEY PATCH: CodeDiff forces wrap off while rendering side-by-side
-    -- views. Re-enable it after scrollbind is established so selecting or
-    -- reloading a file does not leave the diff panes unwrapped.
+    -- CodeDiff turns off wrap whenever it sets up a pane.
     -- Wrapped rows can still drift against its virtual filler lines (#50).
     local function enable_word_wrap(win)
       if not win or not vim.api.nvim_win_is_valid(win) then return end
@@ -305,43 +324,25 @@ return {
       return show_view(tabpage, session_config, jump)
     end
 
-    local establish_scrollbind = view_render.establish_scrollbind
-    view_render.establish_scrollbind = function(
-      original_win,
-      modified_win,
-      original_buf,
-      modified_buf,
-      lines_diff,
-      original_cursor,
-      modified_cursor
-    )
-      local result = establish_scrollbind(
-        original_win,
-        modified_win,
-        original_buf,
-        modified_buf,
-        lines_diff,
-        original_cursor,
-        modified_cursor
-      )
-      if original_cursor and original_win and vim.api.nvim_win_is_valid(original_win) then
-        pcall(vim.api.nvim_win_set_cursor, original_win, view_cursor.clamp_cursor(original_win, original_cursor))
+    local function position_pane(win, cursor)
+      enable_word_wrap(win)
+      if not cursor then return end
+
+      vim.api.nvim_win_set_cursor(win, view_cursor.clamp_cursor(win, cursor))
+      vim.api.nvim_win_call(win, function() vim.cmd "normal! zz" end)
+    end
+
+    -- Binding at line one makes WinScrolled replay the jump to the last
+    -- hunk in the other pane. Centre both panes before linking them.
+    view_render.establish_scrollbind = function(original, modified, _, _, diff, original_cursor, modified_cursor)
+      if diff and diff.changes and #diff.changes == 0 then
+        clear_stale_landing(vim.api.nvim_win_get_tabpage(modified))
       end
-      if modified_cursor and modified_win and vim.api.nvim_win_is_valid(modified_win) then
-        pcall(vim.api.nvim_win_set_cursor, modified_win, view_cursor.clamp_cursor(modified_win, modified_cursor))
-      end
-      if
-        lines_diff
-        and lines_diff.changes
-        and #lines_diff.changes == 0
-        and modified_win
-        and vim.api.nvim_win_is_valid(modified_win)
-      then
-        clear_stale_landing(vim.api.nvim_win_get_tabpage(modified_win))
-      end
-      enable_word_wrap(original_win)
-      enable_word_wrap(modified_win)
-      return result
+
+      position_pane(original, original_cursor)
+      position_pane(modified, modified_cursor)
+      vim.wo[original].scrollbind = true
+      vim.wo[modified].scrollbind = true
     end
 
     local compute_and_render_inline = inline_render.compute_and_render_inline
@@ -396,6 +397,7 @@ return {
       if winid and vim.api.nvim_win_is_valid(winid) then vim.api.nvim_set_current_win(winid) end
     end
 
+    -- CodeDiff forgets the width when it recreates the explorer split.
     local toggle_visibility = explorer_actions.toggle_visibility
     local function toggle_explorer(explorer)
       local was_hidden = explorer and explorer.is_hidden
@@ -409,12 +411,8 @@ return {
       end
       local result = toggle_visibility(explorer)
       if was_hidden and explorer.winid and vim.api.nvim_win_is_valid(explorer.winid) then
+        focus_after_select[explorer.tabpage] = nil
         vim.api.nvim_set_current_win(explorer.winid)
-        vim.defer_fn(function()
-          if not explorer.is_hidden and explorer.winid and vim.api.nvim_win_is_valid(explorer.winid) then
-            vim.api.nvim_set_current_win(explorer.winid)
-          end
-        end, 150)
       elseif explorer and explorer.tabpage then
         focus_right_diff(explorer.tabpage)
       end
@@ -555,6 +553,7 @@ return {
     local create_session = lifecycle.create_session
     lifecycle.create_session = function(tabpage, ...)
       local result = create_session(tabpage, ...)
+      require("codediff.api").set_keymap(tabpage, "x", "<Leader>q", "<Esc><Cmd>qa<CR>", { desc = "Quit Neovim" })
       keep_diff_windows_wrapped(tabpage)
       return result
     end
@@ -655,6 +654,7 @@ return {
           focus_after_select[tabpage] = nil
           if vim.api.nvim_get_current_tabpage() == tabpage then focus_right_diff(tabpage) end
         end
+        show_leading_filler(session)
         drain_hunk_moves(tabpage)
       end)
       return result

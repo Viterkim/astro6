@@ -13,6 +13,13 @@ return {
       diagnostics = { virtual_text = true, virtual_lines = false },
     },
     autocmds = {
+      auto_quit = {
+        {
+          event = "BufEnter",
+          desc = "Close the tab when only sidebars remain",
+          callback = function() require("funcs").close_lone_sidebars() end,
+        },
+      },
       clear_jumps_on_start = {
         {
           event = "VimEnter",
