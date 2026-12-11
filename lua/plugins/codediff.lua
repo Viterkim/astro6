@@ -45,6 +45,8 @@ return {
     local lifecycle = require "codediff.ui.lifecycle"
     local navigation = require "codediff.ui.view.navigation"
     local refresh = require "codediff.ui.refresh"
+    local view_cursor = require "codediff.ui.view.cursor"
+    local view_router = require "codediff.ui.view"
     local view_render = require "codediff.ui.view.render"
     local inline_render = require "codediff.ui.view.inline_view.render"
     local codediff_config = require "codediff.config"
@@ -291,9 +293,52 @@ return {
       vim.wo[win].breakindent = true
     end
 
+    local function clear_stale_landing(tabpage)
+      if not tabpage or not vim.api.nvim_tabpage_is_valid(tabpage) then return end
+      local session = lifecycle.get_session(tabpage)
+      if session then session.pending_cursor_landing = nil end
+    end
+
+    local show_view = view_router.show
+    view_router.show = function(tabpage, session_config, jump)
+      if session_config and session_config.single_side then clear_stale_landing(tabpage) end
+      return show_view(tabpage, session_config, jump)
+    end
+
     local establish_scrollbind = view_render.establish_scrollbind
-    view_render.establish_scrollbind = function(original_win, modified_win, ...)
-      local result = establish_scrollbind(original_win, modified_win, ...)
+    view_render.establish_scrollbind = function(
+      original_win,
+      modified_win,
+      original_buf,
+      modified_buf,
+      lines_diff,
+      original_cursor,
+      modified_cursor
+    )
+      local result = establish_scrollbind(
+        original_win,
+        modified_win,
+        original_buf,
+        modified_buf,
+        lines_diff,
+        original_cursor,
+        modified_cursor
+      )
+      if original_cursor and original_win and vim.api.nvim_win_is_valid(original_win) then
+        pcall(vim.api.nvim_win_set_cursor, original_win, view_cursor.clamp_cursor(original_win, original_cursor))
+      end
+      if modified_cursor and modified_win and vim.api.nvim_win_is_valid(modified_win) then
+        pcall(vim.api.nvim_win_set_cursor, modified_win, view_cursor.clamp_cursor(modified_win, modified_cursor))
+      end
+      if
+        lines_diff
+        and lines_diff.changes
+        and #lines_diff.changes == 0
+        and modified_win
+        and vim.api.nvim_win_is_valid(modified_win)
+      then
+        clear_stale_landing(vim.api.nvim_win_get_tabpage(modified_win))
+      end
       enable_word_wrap(original_win)
       enable_word_wrap(modified_win)
       return result
@@ -322,7 +367,9 @@ return {
       )
       if modified_win and vim.api.nvim_win_is_valid(modified_win) then
         enable_word_wrap(modified_win)
-        if auto_scroll_to_first_hunk and lines_diff and lines_diff.changes and #lines_diff.changes > 0 then
+        if lines_diff and lines_diff.changes and #lines_diff.changes == 0 then
+          clear_stale_landing(vim.api.nvim_win_get_tabpage(modified_win))
+        elseif auto_scroll_to_first_hunk and lines_diff and lines_diff.changes and #lines_diff.changes > 0 then
           vim.api.nvim_win_call(modified_win, function() vim.cmd "normal! zz" end)
         end
       end

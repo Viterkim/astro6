@@ -13,6 +13,13 @@ return {
     },
 
     config = {
+      basedpyright = {
+        settings = {
+          basedpyright = {
+            analysis = { typeCheckingMode = "basic" },
+          },
+        },
+      },
       lua_ls = {
         settings = {
           Lua = {

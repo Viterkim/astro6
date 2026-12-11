@@ -1,19 +1,7 @@
 ---@type LazySpec
-return {
+local spec = {
   "AstroNvim/astrocore",
   init = function()
-    vim.api.nvim_create_autocmd("User", {
-      group = vim.api.nvim_create_augroup("visual_multi_mappings", { clear = true }),
-      pattern = "visual_multi_mappings",
-      callback = function(args)
-        local opts = { buffer = args.buf, remap = true, silent = true, nowait = true }
-
-        vim.keymap.set("n", "<C-n>", "<Plug>(VM-Find-Under)zz", opts)
-        vim.keymap.set("n", "n", "<Plug>(VM-Find-Next)zz", opts)
-        vim.keymap.set("n", "q", "<Plug>(VM-Remove-Last-Region)zz", opts)
-      end,
-    })
-
     vim.api.nvim_create_autocmd("FileType", {
       group = vim.api.nvim_create_augroup("markdown_mappings", { clear = true }),
       pattern = "markdown",
@@ -351,12 +339,6 @@ return {
         ["X"] = { '"_X', desc = "Delete char before cursor" },
         ["<S-Up>"] = { "<cmd>m-2<cr>", desc = "Move line up" },
         ["<S-Down>"] = { "<cmd>m+<cr>", desc = "Move line down" },
-        ["<S-l>"] = { "<cmd>:call vm#commands#add_cursor_up(0, 1)<cr>", desc = "Multicursor up" },
-        ["<S-u>"] = { "<cmd>:call vm#commands#add_cursor_down(0, 1)<cr>", desc = "Multicursor down" },
-        -- Override Astro default; vim-visual-multi owns the normalized key.
-        ["<C-Up>"] = false,
-        -- Override Astro default; vim-visual-multi owns the normalized key.
-        ["<C-Down>"] = false,
         ["H"] = { function() require("smart-splits").move_cursor_left() end, desc = "Move left" },
         ["h"] = { function() require("smart-splits").move_cursor_right() end, desc = "Move right" },
         ["k"] = { function() require("smart-splits").move_cursor_down() end, desc = "Move down" },
@@ -511,3 +493,7 @@ return {
     },
   },
 }
+
+if vim.fn.exists "+follow" == 1 then require("utils.multicursor").set_mappings(spec.opts.mappings) end
+
+return spec

@@ -13,7 +13,6 @@ return {
   { import = "astrocommunity.lsp.lsp-signature-nvim" },
 
   -- === Editing Support ===
-  { import = "astrocommunity.editing-support.vim-visual-multi" },
   { import = "astrocommunity.editing-support.todo-comments-nvim" },
   { import = "astrocommunity.editing-support.cutlass-nvim" },
   { import = "astrocommunity.editing-support.conform-nvim" },

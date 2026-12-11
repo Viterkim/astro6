@@ -27,8 +27,10 @@ function M.quit_window_or_nvim()
     ["neo-tree"] = true,
     aerial = true,
   }
+  local lifecycle = package.loaded["codediff.ui.lifecycle"]
+  local in_codediff = lifecycle and lifecycle.get_session(vim.api.nvim_get_current_tabpage()) ~= nil
 
-  if sidebar_filetypes[vim.bo.filetype] then
+  if in_codediff or sidebar_filetypes[vim.bo.filetype] then
     vim.cmd "qa"
   else
     vim.cmd "q"
